@@ -20,6 +20,7 @@
 #include "Kismet/KismetMathLibrary.h"
 #include "PhysicsEngine/PhysicsObjectExternalInterface.h"
 #include "Async/ParallelFor.h"
+#include "Misc/App.h"
 #include <util/ue-header-guard-end.h>
 #include "Landscape.h"
 
@@ -134,11 +135,11 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime)
 
   check(ChannelCount == LaserAngles.Num());
 
-  const float CurrentHorizontalAngle = carla::geom::Math::ToDegrees(
-      SemanticLidarData.GetHorizontalAngle());
-  const float AngleDistanceOfTick = Description.RotationFrequency * Description.HorizontalFov
-      * DeltaTime;
-  const float AngleDistanceOfLaserMeasure = AngleDistanceOfTick / PointsToScanWithOneLaser;
+  const double CurrentHorizontalAngle = SweepStartDeg;
+  const double TickSeconds = FApp::IsBenchmarking() ? FApp::GetFixedDeltaTime() : FApp::GetDeltaTime();
+  const double AngleDistanceOfTick = static_cast<double>(Description.RotationFrequency) *
+      Description.HorizontalFov * TickSeconds;
+  const double AngleDistanceOfLaserMeasure = AngleDistanceOfTick / PointsToScanWithOneLaser;
 
   ResetRecordedHits(ChannelCount, PointsToScanWithOneLaser);
   PreprocessRays(ChannelCount, PointsToScanWithOneLaser);
@@ -156,9 +157,9 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime)
       for (auto idxPtsOneLaser = 0u; idxPtsOneLaser < PointsToScanWithOneLaser; idxPtsOneLaser++) {
         FHitResult HitResult;
         const float VertAngle = LaserAngles[idxChannel];
-        const float SweepAngle = std::fmod(CurrentHorizontalAngle + AngleDistanceOfLaserMeasure
-            * idxPtsOneLaser, Description.HorizontalFov) - Description.HorizontalFov / 2;
-        const float HorizAngle = SweepAngle + LaserYawOffsets[idxChannel];
+        const double SweepAngle = std::fmod(CurrentHorizontalAngle + AngleDistanceOfLaserMeasure
+            * idxPtsOneLaser, static_cast<double>(Description.HorizontalFov)) - Description.HorizontalFov / 2.0;
+        const double HorizAngle = SweepAngle + LaserYawOffsets[idxChannel];
         const bool PreprocessResult = RayPreprocessCondition[idxChannel][idxPtsOneLaser];
 
         if (PreprocessResult && ShootLaser(VertAngle, HorizAngle, SweepAngle, HitResult, TraceParams)) {
@@ -172,9 +173,9 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime)
   FTransform ActorTransf = GetTransform();
   ComputeAndSaveDetections(ActorTransf);
 
-  const float HorizontalAngle = carla::geom::Math::ToRadians(
-      std::fmod(CurrentHorizontalAngle + AngleDistanceOfTick, Description.HorizontalFov));
-  SemanticLidarData.SetHorizontalAngle(HorizontalAngle);
+  SweepStartDeg = std::fmod(CurrentHorizontalAngle + AngleDistanceOfTick,
+      static_cast<double>(Description.HorizontalFov));
+  SemanticLidarData.SetHorizontalAngle(carla::geom::Math::ToRadians(static_cast<float>(SweepStartDeg)));
 }
 
 void ARayCastSemanticLidar::ResetRecordedHits(uint32_t Channels, uint32_t MaxPointsPerChannel) {
@@ -253,29 +254,24 @@ void ARayCastSemanticLidar::ComputeRawDetection(const FHitResult& HitInfo, const
 }
 
 
-bool ARayCastSemanticLidar::ShootLaser(const float VerticalAngle, const float HorizontalAngle, const float SweepAngle, FHitResult& HitResult, FCollisionQueryParams& TraceParams) const
+bool ARayCastSemanticLidar::ShootLaser(const float VerticalAngle, const double HorizontalAngle, const double SweepAngle, FHitResult& HitResult, FCollisionQueryParams& TraceParams) const
 {
   TRACE_CPUPROFILER_EVENT_SCOPE_STR(__FUNCTION__);
 
   FHitResult HitInfo(ForceInit);
 
   FTransform ActorTransf = GetTransform();
-  const float SweepRadians = FMath::DegreesToRadians(SweepAngle);
+  const double SweepRadians = FMath::DegreesToRadians(SweepAngle);
   const FVector BeamOriginInSensor(
       Description.BeamOriginRadialCm * FMath::Cos(SweepRadians),
       Description.BeamOriginRadialCm * FMath::Sin(SweepRadians),
       Description.BeamOriginAxialCm);
   FVector LidarBodyLoc = ActorTransf.TransformPosition(BeamOriginInSensor);
-  FRotator LidarBodyRot = ActorTransf.Rotator();
-
-  FRotator LaserRot (VerticalAngle, HorizontalAngle, 0);  // float InPitch, float InYaw, float InRoll
-  FRotator ResultRot = UKismetMathLibrary::ComposeRotators(
-    LaserRot,
-    LidarBodyRot
-  );
+  const FVector LaserDirectionInSensor = FRotator(VerticalAngle, HorizontalAngle, 0.0).Vector();
+  const FVector LaserDirection = ActorTransf.GetRotation().RotateVector(LaserDirectionInSensor);
 
   const auto Range = Description.Range;
-  FVector EndTrace = Range * UKismetMathLibrary::GetForwardVector(ResultRot) + LidarBodyLoc;
+  FVector EndTrace = Range * LaserDirection + LidarBodyLoc;
   
   GetWorld()->ParallelLineTraceSingleByChannel(
     HitInfo,

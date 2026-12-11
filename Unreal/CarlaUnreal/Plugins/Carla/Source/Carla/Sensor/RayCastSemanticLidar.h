@@ -48,7 +48,7 @@ protected:
   void SimulateLidar(const float DeltaTime);
 
   /// Shoot a laser ray-trace, return whether the laser hit something.
-  bool ShootLaser(const float VerticalAngle, float HorizontalAngle, float SweepAngle, FHitResult &HitResult, FCollisionQueryParams& TraceParams) const;
+  bool ShootLaser(const float VerticalAngle, double HorizontalAngle, double SweepAngle, FHitResult &HitResult, FCollisionQueryParams& TraceParams) const;
 
   /// Method that allow to preprocess if the rays will be traced.
   virtual void PreprocessRays(uint32_t Channels, uint32_t MaxPointsPerChannel);
@@ -72,6 +72,8 @@ protected:
   TArray<float> LaserAngles;
 
   TArray<float> LaserYawOffsets;
+
+  double SweepStartDeg = 0.0;
 
   std::vector<std::vector<FHitResult>> RecordedHits;
   std::vector<std::vector<bool>> RayPreprocessCondition;
