@@ -58,6 +58,18 @@ void ARayCastSemanticLidar::CreateLasers()
 {
   const auto NumberOfLasers = Description.Channels;
   check(NumberOfLasers > 0u);
+  LaserYawOffsets.Init(0.0f, NumberOfLasers);
+  if (Description.ChannelYawOffsetsDeg.Num() > 0)
+  {
+    check(Description.ChannelYawOffsetsDeg.Num() == static_cast<int32>(NumberOfLasers));
+    LaserYawOffsets = Description.ChannelYawOffsetsDeg;
+  }
+  if (Description.ChannelAltitudesDeg.Num() > 0)
+  {
+    check(Description.ChannelAltitudesDeg.Num() == static_cast<int32>(NumberOfLasers));
+    LaserAngles = Description.ChannelAltitudesDeg;
+    return;
+  }
   const float DeltaAngle = NumberOfLasers == 1u ? 0.f :
     (Description.UpperFovLimit - Description.LowerFovLimit) /
     static_cast<float>(NumberOfLasers - 1);
@@ -144,11 +156,12 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime)
       for (auto idxPtsOneLaser = 0u; idxPtsOneLaser < PointsToScanWithOneLaser; idxPtsOneLaser++) {
         FHitResult HitResult;
         const float VertAngle = LaserAngles[idxChannel];
-        const float HorizAngle = std::fmod(CurrentHorizontalAngle + AngleDistanceOfLaserMeasure
+        const float SweepAngle = std::fmod(CurrentHorizontalAngle + AngleDistanceOfLaserMeasure
             * idxPtsOneLaser, Description.HorizontalFov) - Description.HorizontalFov / 2;
+        const float HorizAngle = SweepAngle + LaserYawOffsets[idxChannel];
         const bool PreprocessResult = RayPreprocessCondition[idxChannel][idxPtsOneLaser];
 
-        if (PreprocessResult && ShootLaser(VertAngle, HorizAngle, HitResult, TraceParams)) {
+        if (PreprocessResult && ShootLaser(VertAngle, HorizAngle, SweepAngle, HitResult, TraceParams)) {
           WritePointAsync(idxChannel, HitResult);
         }
       };
@@ -240,14 +253,19 @@ void ARayCastSemanticLidar::ComputeRawDetection(const FHitResult& HitInfo, const
 }
 
 
-bool ARayCastSemanticLidar::ShootLaser(const float VerticalAngle, const float HorizontalAngle, FHitResult& HitResult, FCollisionQueryParams& TraceParams) const
+bool ARayCastSemanticLidar::ShootLaser(const float VerticalAngle, const float HorizontalAngle, const float SweepAngle, FHitResult& HitResult, FCollisionQueryParams& TraceParams) const
 {
   TRACE_CPUPROFILER_EVENT_SCOPE_STR(__FUNCTION__);
 
   FHitResult HitInfo(ForceInit);
 
   FTransform ActorTransf = GetTransform();
-  FVector LidarBodyLoc = ActorTransf.GetLocation();
+  const float SweepRadians = FMath::DegreesToRadians(SweepAngle);
+  const FVector BeamOriginInSensor(
+      Description.BeamOriginRadialCm * FMath::Cos(SweepRadians),
+      Description.BeamOriginRadialCm * FMath::Sin(SweepRadians),
+      Description.BeamOriginAxialCm);
+  FVector LidarBodyLoc = ActorTransf.TransformPosition(BeamOriginInSensor);
   FRotator LidarBodyRot = ActorTransf.Rotator();
 
   FRotator LaserRot (VerticalAngle, HorizontalAngle, 0);  // float InPitch, float InYaw, float InRoll
