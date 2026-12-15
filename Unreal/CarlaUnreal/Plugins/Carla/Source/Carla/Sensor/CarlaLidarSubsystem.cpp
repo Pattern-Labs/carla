@@ -8,6 +8,7 @@
 #include "Carla.h"
 #include "Carla/Game/CarlaEpisode.h"
 #include "Carla/Game/CarlaStatics.h"
+#include "Carla/Sensor/ChaosLidarRayCaster.h"
 #include "Carla/Sensor/RayCastSemanticLidar.h"
 #include "Carla/Sensor/SensorManager.h"
 
@@ -29,6 +30,7 @@ void UCarlaLidarSubsystem::Deinitialize()
   }
   LidarsToSimulate.Empty();
   ActiveLidars.Empty();
+  EmbreeScene.Reset();
   Super::Deinitialize();
 }
 
@@ -79,14 +81,25 @@ void UCarlaLidarSubsystem::StartLidarSimulations(UWorld *World, [[maybe_unused]]
   }
 
   const bool bBatch = (CVarLidarBatch.GetValueOnGameThread() != 0) && (LidarsToSimulate.Num() > 1);
+  const ELidarCaster RequestedCaster = GetRequestedLidarCaster();
+  if (RequestedCaster != LoggedCaster)
+  {
+    UE_LOG(LogCarla, Warning, TEXT("carla.Lidar.Caster is now %d"), static_cast<int32>(RequestedCaster));
+    LoggedCaster = RequestedCaster;
+  }
 
   // Dispatch raycast simulation as a high-priority Task Graph job on worker threads.
   // Each LiDAR uses its own tick-interval delta, not the physics substep delta.
   LidarSimulationTask = FFunctionGraphTask::CreateAndDispatchWhenReady(
-    [this, World, bBatch]()
+    [this, World, bBatch, RequestedCaster]()
     {
       TRACE_CPUPROFILER_EVENT_SCOPE(TaskGraphLidarSimulations);
       auto LockedPhysObject = FPhysicsObjectExternalInterface::LockRead(World->GetPhysicsScene());
+      FrameCaster = RequestedCaster;
+      if (FrameCaster == ELidarCaster::Embree && !UpdateEmbreeScene(*World))
+      {
+        FrameCaster = ELidarCaster::EngineTrace;
+      }
 
       if (bBatch)
       {
@@ -104,12 +117,44 @@ void UCarlaLidarSubsystem::StartLidarSimulations(UWorld *World, [[maybe_unused]]
         }
       }
 
+      FrameCaster = ELidarCaster::EngineTrace;
       LockedPhysObject.Release();
     },
     TStatId(),
     nullptr,
     ENamedThreads::AnyBackgroundHiPriTask
   );
+}
+
+TUniquePtr<ILidarRayCaster> UCarlaLidarSubsystem::MakeFastCaster(const ARayCastSemanticLidar &Lidar) const
+{
+  switch (FrameCaster)
+  {
+    case ELidarCaster::DirectChaos:
+      return MakeUnique<FChaosLidarRayCaster>(*Lidar.GetWorld(), ARayCastSemanticLidar::TraceChannel, Lidar.MakeTraceParams());
+    case ELidarCaster::Embree:
+      return MakeUnique<FEmbreeLidarRayCaster>(*EmbreeScene);
+    default:
+      return nullptr;
+  }
+}
+
+bool UCarlaLidarSubsystem::UpdateEmbreeScene(const UWorld &World)
+{
+  if (!EmbreeScene.IsValid())
+  {
+    EmbreeScene = MakeUnique<FEmbreeLidarScene>();
+  }
+  TArray<uint32> IgnoredOwnerIds;
+  TArray<FVector> LidarLocations;
+  for (const ARayCastSemanticLidar *Lidar : LidarsToSimulate)
+  {
+    IgnoredOwnerIds.Append(Lidar->MakeTraceParams().GetIgnoredSourceObjects());
+    LidarLocations.Add(Lidar->GetActorLocation());
+  }
+  const Chaos::Filter::FQueryFilterData FilterData =
+      MakeLidarQueryFilterData(ARayCastSemanticLidar::TraceChannel, LidarsToSimulate[0]->MakeTraceParams());
+  return EmbreeScene->Update(*World.GetPhysicsScene(), FilterData, IgnoredOwnerIds, LidarLocations);
 }
 
 void UCarlaLidarSubsystem::FinishLidarSimulations(UWorld *World, [[maybe_unused]] float DeltaSeconds)
@@ -134,5 +179,6 @@ void UCarlaLidarSubsystem::FinishLidarSimulations(UWorld *World, [[maybe_unused]
       }
     }
   }
+  LogLidarCasterComparisonEvery100Frames();
   LidarsToSimulate.Reset();
 }

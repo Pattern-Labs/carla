@@ -170,6 +170,12 @@ public class Carla :
       
     PublicIncludePaths.Add(ModuleDirectory);
 
+    if (Target.Platform == UnrealTargetPlatform.Linux)
+    {
+      // Caster 2 of the ray_cast lidar (carla.Lidar.Caster) traces with Embree.
+      PrivateDependencyModuleNames.Add("Embree");
+    }
+
     // OSM2ODR needs no extra library: the converter is compiled into
     // libcarla-server, which this module already links.
 

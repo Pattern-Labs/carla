@@ -1549,6 +1549,24 @@ void UActorBlueprintFunctionLibrary::MakeLidarDefinition(
   StdDevLidar.Id = TEXT("noise_stddev");
   StdDevLidar.Type = EActorAttributeType::Float;
   StdDevLidar.RecommendedValues = {TEXT("0.0")};
+  FActorVariation ChannelAltitudes;
+  ChannelAltitudes.Id = TEXT("channel_altitudes_deg");
+  ChannelAltitudes.Type = EActorAttributeType::String;
+  ChannelAltitudes.RecommendedValues = {TEXT("")};
+  ChannelAltitudes.bRestrictToRecommended = false;
+  FActorVariation ChannelYawOffsets;
+  ChannelYawOffsets.Id = TEXT("channel_yaw_offsets_deg");
+  ChannelYawOffsets.Type = EActorAttributeType::String;
+  ChannelYawOffsets.RecommendedValues = {TEXT("")};
+  ChannelYawOffsets.bRestrictToRecommended = false;
+  FActorVariation BeamOriginRadial;
+  BeamOriginRadial.Id = TEXT("beam_origin_radial");
+  BeamOriginRadial.Type = EActorAttributeType::Float;
+  BeamOriginRadial.RecommendedValues = {TEXT("0.0")};
+  FActorVariation BeamOriginAxial;
+  BeamOriginAxial.Id = TEXT("beam_origin_axial");
+  BeamOriginAxial.Type = EActorAttributeType::Float;
+  BeamOriginAxial.RecommendedValues = {TEXT("0.0")};
 
   if (Id == "ray_cast")
   {
@@ -1564,7 +1582,11 @@ void UActorBlueprintFunctionLibrary::MakeLidarDefinition(
                                   DropOffIntensityLimit,
                                   DropOffAtZeroIntensity,
                                   StdDevLidar,
-                                  HorizontalFOV});
+                                  HorizontalFOV,
+                                  ChannelAltitudes,
+                                  ChannelYawOffsets,
+                                  BeamOriginRadial,
+                                  BeamOriginAxial});
   }
   else if (Id == "hss_lidar")
   {
@@ -2571,6 +2593,23 @@ void UActorBlueprintFunctionLibrary::SetLidar(
       RetrieveActorAttributeToFloat("noise_stddev", Description.Variations, Lidar.NoiseStdDev);
   Lidar.HorizontalResolution =
       RetrieveActorAttributeToFloat("horizontal_resolution", Description.Variations, Lidar.HorizontalResolution);
+  const auto ParseDegrees = [&](const FString &AttributeId) {
+    TArray<FString> Items;
+    RetrieveActorAttributeToString(AttributeId, Description.Variations, TEXT(""))
+        .ParseIntoArray(Items, TEXT(","), true);
+    TArray<float> Degrees;
+    for (const FString &Item : Items)
+    {
+      Degrees.Add(FCString::Atof(*Item));
+    }
+    return Degrees;
+  };
+  Lidar.ChannelAltitudesDeg = ParseDegrees(TEXT("channel_altitudes_deg"));
+  Lidar.ChannelYawOffsetsDeg = ParseDegrees(TEXT("channel_yaw_offsets_deg"));
+  Lidar.BeamOriginRadialCm =
+      RetrieveActorAttributeToFloat("beam_origin_radial", Description.Variations, 0.0f) * TO_CENTIMETERS;
+  Lidar.BeamOriginAxialCm =
+      RetrieveActorAttributeToFloat("beam_origin_axial", Description.Variations, 0.0f) * TO_CENTIMETERS;
 }
 
 void UActorBlueprintFunctionLibrary::SetGnss(

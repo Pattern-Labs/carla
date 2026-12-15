@@ -50,6 +50,12 @@ public:
 
   void SetMirrorState(const carla::multigpu::SensorState &State) override;
 
+  /** The collision query parameters of every ray this lidar casts. */
+  FCollisionQueryParams MakeTraceParams() const;
+
+  /** The collision channel every ray of this lidar traces. */
+  static constexpr ECollisionChannel TraceChannel = ECC_GameTraceChannel2;
+
 protected:
   virtual void BeginPlay() override;
   virtual void EndPlay(EEndPlayReason::Type EndPlayReason) override;
@@ -57,9 +63,18 @@ protected:
   /// Creates a Laser for each channel.
   void CreateLasers();
 
+  /// Where a beam leaves the sensor at this sweep angle, in world coordinates.
+  FVector BeamOrigin(const FTransform &SensorTransform, double SweepAngleDeg) const;
+
+  /// Whether a caster that returns only impact points (carla.Lidar.Caster 1 or 2) may serve this sensor.
+  virtual bool NeedsOnlyImpactPoints() const { return false; }
+
+  /// Where the ray at these angles from LaserOrigin ends, Range away from it, in world coordinates.
+  FVector LaserEnd(float VerticalAngle, double HorizontalAngle, const FVector &LaserOrigin, const FQuat &LidarBodyRotation) const;
+
   /// Shoot a laser ray-trace, return whether the laser hit something.
-  bool ShootLaser(const float VerticalAngle, float HorizontalAngle, FHitResult &HitResult, FCollisionQueryParams& TraceParams,
-                  const FVector &LidarBodyLocation, const FRotator &LidarBodyRotation) const;
+  bool ShootLaser(const float VerticalAngle, double HorizontalAngle, FHitResult &HitResult, FCollisionQueryParams& TraceParams,
+                  const FVector &LidarBodyLocation, const FQuat &LidarBodyRotation) const;
 
   /// Method that allow to preprocess if the rays will be traced.
   virtual void PreprocessRays(uint32_t Channels, uint32_t MaxPointsPerChannel);
@@ -150,6 +165,10 @@ protected:
   FLidarDescription Description;
 
   TArray<float> LaserAngles;
+
+  TArray<float> LaserYawOffsets;
+
+  double SweepStartDeg = 0.0;
 
   std::vector<std::vector<bool>> RayPreprocessCondition;
   std::vector<uint32_t> PointsPerChannel;

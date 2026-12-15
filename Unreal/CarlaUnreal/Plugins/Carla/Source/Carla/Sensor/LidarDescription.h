@@ -73,4 +73,22 @@ struct CARLA_API FLidarDescription
   /// Horizontal resolution of the lidar, in degrees.
   UPROPERTY(EditAnywhere)
   float HorizontalResolution = 0.1f;
+
+  /// Per channel elevation in degrees; when set, replaces the even spacing
+  /// between UpperFovLimit and LowerFovLimit.
+  UPROPERTY(EditAnywhere)
+  TArray<float> ChannelAltitudesDeg;
+
+  /// Per channel yaw added to the sweep angle, in degrees.
+  UPROPERTY(EditAnywhere)
+  TArray<float> ChannelYawOffsetsDeg;
+
+  /// Beam origin: distance from the rotation axis toward the sweep angle, in
+  /// centimeters.
+  UPROPERTY(EditAnywhere)
+  float BeamOriginRadialCm = 0.0f;
+
+  /// Beam origin: height along the rotation axis, in centimeters.
+  UPROPERTY(EditAnywhere)
+  float BeamOriginAxialCm = 0.0f;
 };

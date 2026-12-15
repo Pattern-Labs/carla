@@ -9,6 +9,7 @@
 #include "Carla/Actor/ActorBlueprintFunctionLibrary.h"
 #include "Carla/Game/Tagger.h"
 #include "Carla/Sensor/CarlaLidarSubsystem.h"
+#include "Carla/Sensor/LidarRayCaster.h"
 
 #include <util/disable-ue4-macros.h>
 #include "carla/geom/Math.h"
@@ -21,6 +22,7 @@
 #include "Kismet/KismetMathLibrary.h"
 #include "PhysicsEngine/PhysicsObjectExternalInterface.h"
 #include "Async/ParallelFor.h"
+#include "Misc/App.h"
 #include <util/ue-header-guard-end.h>
 #include "Landscape.h"
 
@@ -77,6 +79,18 @@ void ARayCastSemanticLidar::CreateLasers()
 {
   const auto NumberOfLasers = Description.Channels;
   check(NumberOfLasers > 0u);
+  LaserYawOffsets.Init(0.0f, NumberOfLasers);
+  if (Description.ChannelYawOffsetsDeg.Num() > 0)
+  {
+    check(Description.ChannelYawOffsetsDeg.Num() == static_cast<int32>(NumberOfLasers));
+    LaserYawOffsets = Description.ChannelYawOffsetsDeg;
+  }
+  if (Description.ChannelAltitudesDeg.Num() > 0)
+  {
+    check(Description.ChannelAltitudesDeg.Num() == static_cast<int32>(NumberOfLasers));
+    LaserAngles = Description.ChannelAltitudesDeg;
+    return;
+  }
   const float DeltaAngle = NumberOfLasers == 1u ? 0.f :
     (Description.UpperFovLimit - Description.LowerFovLimit) /
     static_cast<float>(NumberOfLasers - 1);
@@ -139,12 +153,12 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime, bool bLockPhysi
 
   check(ChannelCount == LaserAngles.Num());
 
-  const float CurrentHorizontalAngle = carla::geom::Math::ToDegrees(
-      SemanticLidarData.GetHorizontalAngle());
-  const float AngleDistanceOfTick = Description.RotationFrequency * Description.HorizontalFov
-      * DeltaTime;
-  const float AngleDistanceOfLaserMeasure = AngleDistanceOfTick / PointsToScanWithOneLaser;
-  const float HalfHorizontalFov = Description.HorizontalFov / 2;
+  const double CurrentHorizontalAngle = SweepStartDeg;
+  const double TickSeconds = FApp::IsBenchmarking() ? FApp::GetFixedDeltaTime() : DeltaTime;
+  const double AngleDistanceOfTick = static_cast<double>(Description.RotationFrequency) *
+      Description.HorizontalFov * TickSeconds;
+  const double AngleDistanceOfLaserMeasure = AngleDistanceOfTick / PointsToScanWithOneLaser;
+  const double HalfHorizontalFov = Description.HorizontalFov / 2.0;
 
   ResetDetections(ChannelCount, PointsToScanWithOneLaser);
   PreprocessRays(ChannelCount, PointsToScanWithOneLaser);
@@ -152,7 +166,15 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime, bool bLockPhysi
   const FTransform ActorTransform = GetTransform();
   const FTransform InverseSensorTransform = ActorTransform.Inverse();
   const FVector LidarBodyLocation = ActorTransform.GetLocation();
-  const FRotator LidarBodyRotation = ActorTransform.Rotator();
+  const FQuat LidarBodyRotation = ActorTransform.GetRotation();
+
+  TUniquePtr<ILidarRayCaster> FastCaster;
+  const UCarlaLidarSubsystem *LidarSubsystem = GetWorld()->GetSubsystem<UCarlaLidarSubsystem>();
+  if (NeedsOnlyImpactPoints() && LidarSubsystem != nullptr)
+  {
+    FastCaster = LidarSubsystem->MakeFastCaster(*this);
+  }
+  const bool bCompareCasters = FastCaster.IsValid() && IsLidarCasterCompareEnabled();
 
   auto RunChannelRaycasts = [&]()
   {
@@ -160,9 +182,8 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime, bool bLockPhysi
     ParallelFor(ChannelCount, [&](int32 idxChannel) {
       TRACE_CPUPROFILER_EVENT_SCOPE(ParallelForTask);
 
-      FCollisionQueryParams TraceParams = FCollisionQueryParams(FName(TEXT("Laser_Trace")), true, this);
-      TraceParams.bTraceComplex = true;
-      TraceParams.bReturnPhysicalMaterial = false;
+      FCollisionQueryParams TraceParams = MakeTraceParams();
+      FLidarCasterComparison ChannelComparison;
 
       const float VertAngle = LaserAngles[idxChannel];
       const std::vector<bool>& ChannelPreprocessCondition = RayPreprocessCondition[idxChannel];
@@ -175,13 +196,34 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime, bool bLockPhysi
         }
 
         FHitResult HitResult;
-        const float HorizAngle = std::fmod(CurrentHorizontalAngle + AngleDistanceOfLaserMeasure
-            * idxPtsOneLaser, Description.HorizontalFov) - HalfHorizontalFov;
+        const double SweepAngle = std::fmod(CurrentHorizontalAngle + AngleDistanceOfLaserMeasure
+            * idxPtsOneLaser, static_cast<double>(Description.HorizontalFov)) - HalfHorizontalFov;
+        const double HorizAngle = SweepAngle + LaserYawOffsets[idxChannel];
 
-        if (ShootLaser(VertAngle, HorizAngle, HitResult, TraceParams, LidarBodyLocation, LidarBodyRotation)) {
+        const FVector LaserOrigin = BeamOrigin(ActorTransform, SweepAngle);
+        bool bHit = false;
+        if (FastCaster.IsValid())
+        {
+          bHit = FastCaster->Cast(FLidarRay(LaserOrigin, LaserEnd(VertAngle, HorizAngle, LaserOrigin, LidarBodyRotation)), HitResult.ImpactPoint);
+          if (bCompareCasters)
+          {
+            FHitResult EngineHit;
+            const bool bEngineHit = ShootLaser(VertAngle, HorizAngle, EngineHit, TraceParams, LaserOrigin, LidarBodyRotation);
+            ChannelComparison.Add(LaserOrigin, bHit, HitResult.ImpactPoint, bEngineHit, EngineHit);
+          }
+        }
+        else
+        {
+          bHit = ShootLaser(VertAngle, HorizAngle, HitResult, TraceParams, LaserOrigin, LidarBodyRotation);
+        }
+        if (bHit) {
           WriteDetectionAsync(idxChannel, HitResult, InverseSensorTransform, LidarBodyLocation);
         }
       };
+      if (bCompareCasters)
+      {
+        AccumulateLidarCasterComparison(ChannelComparison);
+      }
     });
   };
 
@@ -198,9 +240,35 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime, bool bLockPhysi
 
   ComputeAndSaveDetections(ActorTransform);
 
-  const float HorizontalAngle = carla::geom::Math::ToRadians(
-      std::fmod(CurrentHorizontalAngle + AngleDistanceOfTick, Description.HorizontalFov));
-  SemanticLidarData.SetHorizontalAngle(HorizontalAngle);
+  SweepStartDeg = std::fmod(CurrentHorizontalAngle + AngleDistanceOfTick,
+      static_cast<double>(Description.HorizontalFov));
+  SemanticLidarData.SetHorizontalAngle(carla::geom::Math::ToRadians(static_cast<float>(SweepStartDeg)));
+}
+
+FCollisionQueryParams ARayCastSemanticLidar::MakeTraceParams() const
+{
+  FCollisionQueryParams TraceParams = FCollisionQueryParams(FName(TEXT("Laser_Trace")), true, this);
+  TraceParams.bTraceComplex = true;
+  TraceParams.bReturnPhysicalMaterial = false;
+  return TraceParams;
+}
+
+FVector ARayCastSemanticLidar::LaserEnd(const float VerticalAngle, const double HorizontalAngle, const FVector &LaserOrigin,
+                                        const FQuat &LidarBodyRotation) const
+{
+  const FVector LaserDirectionInSensor = FRotator(VerticalAngle, HorizontalAngle, 0.0).Vector();
+  const FVector LaserDirection = LidarBodyRotation.RotateVector(LaserDirectionInSensor);
+  return Description.Range * LaserDirection + LaserOrigin;
+}
+
+FVector ARayCastSemanticLidar::BeamOrigin(const FTransform &SensorTransform, const double SweepAngleDeg) const
+{
+  const double SweepRadians = FMath::DegreesToRadians(SweepAngleDeg);
+  const FVector BeamOriginInSensor(
+      Description.BeamOriginRadialCm * FMath::Cos(SweepRadians),
+      Description.BeamOriginRadialCm * FMath::Sin(SweepRadians),
+      Description.BeamOriginAxialCm);
+  return SensorTransform.TransformPosition(BeamOriginInSensor);
 }
 
 void ARayCastSemanticLidar::PreprocessRays(uint32_t Channels, uint32_t MaxPointsPerChannel) {
@@ -287,25 +355,16 @@ void ARayCastSemanticLidar::ComputeRawDetection(const FHitResult& HitInfo, const
 }
 
 
-bool ARayCastSemanticLidar::ShootLaser(const float VerticalAngle, const float HorizontalAngle, FHitResult& HitResult, FCollisionQueryParams& TraceParams,
-                                       const FVector& LidarBodyLocation, const FRotator& LidarBodyRotation) const
+bool ARayCastSemanticLidar::ShootLaser(const float VerticalAngle, const double HorizontalAngle, FHitResult& HitResult, FCollisionQueryParams& TraceParams,
+                                       const FVector& LidarBodyLocation, const FQuat& LidarBodyRotation) const
 {
   TRACE_CPUPROFILER_EVENT_SCOPE_STR(__FUNCTION__);
 
-  FRotator LaserRotation(VerticalAngle, HorizontalAngle, 0);  // float InPitch, float InYaw, float InRoll
-  FRotator ResultRotation = UKismetMathLibrary::ComposeRotators(
-    LaserRotation,
-    LidarBodyRotation
-  );
-
-  const auto Range = Description.Range;
-  FVector EndTrace = Range * UKismetMathLibrary::GetForwardVector(ResultRotation) + LidarBodyLocation;
-  
   return GetWorld()->ParallelLineTraceSingleByChannel(
     HitResult,
     LidarBodyLocation,
-    EndTrace,
-    ECC_GameTraceChannel2,
+    LaserEnd(VerticalAngle, HorizontalAngle, LidarBodyLocation, LidarBodyRotation),
+    TraceChannel,
     TraceParams,
     FCollisionResponseParams::DefaultResponseParam
   );
@@ -325,6 +384,7 @@ void ARayCastSemanticLidar::SetMirrorState(const carla::multigpu::SensorState &S
   if (State.lidar_horizontal_angle)
   {
     SemanticLidarData.SetHorizontalAngle(*State.lidar_horizontal_angle);
+    SweepStartDeg = carla::geom::Math::ToDegrees(*State.lidar_horizontal_angle);
   }
   if (State.random_engine && (RandomEngine != nullptr))
   {

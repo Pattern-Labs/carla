@@ -223,7 +223,7 @@ void AHSSLidar::SimulateLidar(const float DeltaTime, bool bLockPhysics)
   const FTransform ActorTransform = GetTransform();
   const FTransform InverseSensorTransform = ActorTransform.Inverse();
   const FVector LidarBodyLocation = ActorTransform.GetLocation();
-  const FRotator LidarBodyRotation = ActorTransform.Rotator();
+  const FQuat LidarBodyRotation = ActorTransform.GetRotation();
 
   auto RunChannelRaycasts = [&]()
   {

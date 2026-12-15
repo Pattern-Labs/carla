@@ -12,6 +12,9 @@
 #include "Async/TaskGraphInterfaces.h"
 #include <util/ue-header-guard-end.h>
 
+#include "Carla/Sensor/EmbreeLidarScene.h"
+#include "Carla/Sensor/LidarRayCaster.h"
+
 #include "CarlaLidarSubsystem.generated.h"
 
 class ARayCastSemanticLidar;
@@ -49,7 +52,13 @@ public:
 
   void FinishLidarSimulations(UWorld *World, float DeltaSeconds);
 
+  /** The caster carla.Lidar.Caster selects for Lidar in the frame being simulated, or null for the engine's line trace. */
+  TUniquePtr<ILidarRayCaster> MakeFastCaster(const ARayCastSemanticLidar &Lidar) const;
+
 private:
+
+  /** Brings the Embree scene up to date for LidarsToSimulate; returns whether it represents the physics scene. */
+  bool UpdateEmbreeScene(const UWorld &World);
 
   TArray<TWeakObjectPtr<ARayCastSemanticLidar>> ActiveLidars;
 
@@ -57,4 +66,11 @@ private:
   TArray<TObjectPtr<ARayCastSemanticLidar>> LidarsToSimulate;
 
   FGraphEventRef LidarSimulationTask;
+
+  /** The caster of the frame the simulation task is running; caster 0 outside it. */
+  ELidarCaster FrameCaster = ELidarCaster::EngineTrace;
+
+  ELidarCaster LoggedCaster = ELidarCaster::EngineTrace;
+
+  TUniquePtr<FEmbreeLidarScene> EmbreeScene;
 };
